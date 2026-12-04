@@ -80,23 +80,23 @@ def plot_degradation(laps, col="LapTimeFuelCorr", min_laps=8, title=None):
         return fig
 
 
-def plot_window_gap(res, degs=(0.078, 0.085), a="ALO", b="STR", title=None):
-    """Desglosa la diferencia bruta entre pilotos en una ventana de vueltas."""
+def plot_window_gap(res, deg, deg_ci, a="ALO", b="STR", title=None):
+    """Desglosa la diferencia bruta usando la degradación de b y su intervalo."""
     raw = res.loc[b, "mean_time"] - res.loc[a, "mean_time"]
     age_gap = res.loc[b, "mean_tyre_age"] - res.loc[a, "mean_tyre_age"]
-    exp_lo, exp_hi = min(degs) * age_gap, max(degs) * age_gap
-    exp_mid = (exp_lo + exp_hi) / 2
-    rem_mid = raw - exp_mid
-    half = (exp_hi - exp_lo) / 2  # incertidumbre por la degradación supuesta
+    explained = deg * age_gap
+    lo, hi = (c * age_gap for c in deg_ci)
+    remaining = raw - explained
 
     labels = ["Diferencia bruta", "Por edad de neumático", f"Resto (a favor de {a})"]
-    values = [raw, exp_mid, rem_mid]
+    values = [raw, explained, remaining]
     colors = ["#888888", "#ffd12e", "#ff3333"]
+    yerr = [[0, explained - lo, hi - explained],
+            [0, hi - explained, explained - lo]]
 
     with plt.style.context("dark_background"):
         fig, ax = plt.subplots(figsize=(7, 5))
-        ax.bar(labels, values, color=colors, yerr=[0, half, half],
-               capsize=6, ecolor="white")
+        ax.bar(labels, values, color=colors, yerr=yerr, capsize=6, ecolor="white")
         for x, v in enumerate(values):
             ax.text(x, v / 2, f"{v:.2f} s", ha="center", va="center",
                     color="black", fontweight="bold")
@@ -104,4 +104,4 @@ def plot_window_gap(res, degs=(0.078, 0.085), a="ALO", b="STR", title=None):
         ax.set_title(title or f"{b} - {a}: diferencia en la ventana de vueltas")
         ax.grid(axis="y", alpha=0.25)
         fig.tight_layout()
-        return fig    
+        return fig

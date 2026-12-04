@@ -1,0 +1,26 @@
+Las que haría primero (dan rigor y encajan con lo que ya tienes)
+
+Error de las pendientes. Ahora la tabla da 0,126 frente a 0,053 sin decir cuánto se fían. Con np.polyfit(..., cov=True) o un bootstrap (remuestrear las vueltas 1.000 veces) sacas un intervalo, y puedes decir "esta diferencia es real" o "esto es ruido". Es lo que más sube la credibilidad del README.
+Filtro de tráfico. FastF1 puede añadir la distancia al coche de delante (add_driver_ahead() en la telemetría). Marcas como "aire sucio" las vueltas con menos de ~1,5 s al coche de delante y las sacas de las regresiones. Así muchas vueltas raras dejan de ser un misterio.
+Delta de vuelta rápida por distancia. Remuestreas la mejor vuelta de cada piloto por distancia y calculas el tiempo acumulado de diferencia a lo largo del circuito. Es el gráfico clásico de ingeniería de pista.
+Análisis curva a curva. Con session.get_circuit_info() tienes las curvas. Por cada una: punto de frenada, velocidad mínima, punto de gas y tiempo ganado o perdido. Convierte el "es 0,5 s más rápido" en "pierde 0,11 s en la curva 4".
+
+Segundo nivel
+
+Estilo de conducción: % de tiempo a fondo, tiempo frenando, tiempo sin gas ni freno y uso de marchas, por vuelta y por piloto.
+Velocidades en recta: FastF1 trae la velocidad en las trampas (SpeedST, SpeedI1, SpeedI2, SpeedFL). Si un piloto es más lento en recta con el mismo coche, lo más probable es que sea el reglaje de alerón o el rebufo. Enlaza con tu duda de aero y resistencia.
+Consistencia: desviación típica de los residuos tras quitar la tendencia del stint, no del tiempo bruto, que mezcla degradación y combustible.
+Clasificación frente a carrera: compara a los dos en Q (misma pista, poco combustible) y mira si el orden se mantiene en carrera.
+Temperatura de pista: session.weather_data permite ver si la degradación correlaciona con la temperatura.
+
+Las que más impresionan a un jefe de ingeniería
+
+Simulador de estrategia. Con el modelo de degradación y combustible, simulas el tiempo total de carrera con otras paradas ("¿y si Stroll para 5 vueltas antes?") y lo comparas con lo que pasó. Hay que fijar bien los supuestos (tiempo de pit lane, tráfico al salir), pero es justo el trabajo de un ingeniero de estrategia.
+Estimar parámetros del coche: aceleración lateral máxima por curva, deceleración máxima y velocidad máxima. Es el puente al simulador de vuelta de la Fase 2.
+Informe automático: una función report("ALO", "STR") que genere todas las tablas y gráficos en un solo documento. Es lo que convierte el proyecto de scripts en una herramienta.
+
+1. Gráficas en PNG dentro del README (lo que tienes). Es suficiente para empezar a enviar CVs. Quien abre el repo ve los resultados sin ejecutar nada. Lo importante es que cada imagen lleve debajo una frase con la conclusión y sus limitaciones, como las que hemos escrito.
+
+2. Un notebook con la narrativa (lo que haría a continuación). Un analysis.ipynb que cuente el análisis paso a paso: pregunta, método, gráfica, conclusión. GitHub lo muestra renderizado con los gráficos incluidos, sin instalar nada. Es el formato que esperan ver de un perfil de datos, y puedes dejar run.py y src/ como la parte reutilizable. Tiene dos ventajas: enseña cómo razonas y no solo el resultado, y no cuesta casi nada porque el código ya está hecho.
+
+3. Gráficas interactivas con Plotly. Zoom, pasar el ratón por una vuelta y ver su número, edad del neumático y tiempo, y activar o desactivar stints. Para explorar los datos es mucho más cómodo que un PNG, y se exporta a HTML. Es un cambio moderado: reescribir las funciones de plots.py.
