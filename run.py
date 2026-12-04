@@ -1,4 +1,5 @@
 import os
+import traceback
 
 import matplotlib.pyplot as plt
 
@@ -7,52 +8,72 @@ from src.clean import clean_laps
 from src.pace import (add_fuel_correction, stint_slopes, compare_slopes, compare_window,
                       estimate_fuel_effect, window_remaining)
 from src.traffic import add_traffic_gap
-from src.plots import plot_pace, plot_degradation, plot_window_gap
-
+from src.plots import plot_pace, plot_degradation, plot_window_gap, plot_delta
+from src.delta import compare_fastest, driving_style, sector_summary
+from src.telemetry_plots import plot_telemetry
+from src.corners import corner_analysis, plot_corner_deltas
+from src.interactive import plot_telemetry_interactive, fmt_laptime
 # ---------- Parámetros ----------
 YEAR = 2024
 GP = "bahrein"
 SESSION_TYPE = "R"
 DRIVERS = ["ALO", "STR"]
 
-FUEL_K = None                         # s/vuelta de efecto del combustible (supuesto)
-TRAFFIC_S = 1.5                         # umbral de aire sucio (supuesto)
-CLEAN_AIR = True                        # True: regresiones, ventana y figura 3 solo con aire limpio
+FUEL_K = None                           # None: se estima con todo el pelotón; o pon un número fijo
+TRAFFIC_S = 1.5                         # umbral de aire sucio en segundos (supuesto)
+CLEAN_AIR = True                        # True: regresiones, ventana y figura de degradación solo con aire limpio
+CHECK_K_ROBUSTNESS = False              # True: repite la estimación de k con solo duro y con todas las vueltas (más lento)
+
 WINDOW = (43, 57)                       # vueltas a comparar
 WINDOW_COMPOUND = "HARD"
 WINDOW_STINTS = {"ALO": 3, "STR": 3}    # stint de cada piloto dentro de la ventana
 COMPARE = (("ALO", 2), ("STR", 2))      # stints cuya degradación se compara
 
-a, b = DRIVERS
+RUN_DELTA = True                        # delta de vuelta rápida por distancia
+DELTA_SESSION = "Q"                     # "Q": ritmo puro; "R": vueltas rápidas de carrera (no comparables)
+DELTA_PHASE = "auto"    # "auto", "Q1", "Q2", "Q3", o None para la mejor vuelta de toda la sesión
+SHOW_INTERACTIVE = 0     # abre la figura interactiva en el navegador al terminar
 
 OUT_DIR = "output"
 os.makedirs(OUT_DIR, exist_ok=True)
 
+a, b = DRIVERS
+
+# ---------- Carga ----------
 session = load_session(YEAR, GP, SESSION_TYPE)
 label = f"{session.event['EventName']} {YEAR}"
 slug = label.lower().replace(" ", "_")
 print(f"Sesión cargada: {label}")
 
-# --- Efecto por vuelta (combustible + evolución de pista), estimado con todo el pelotón ---
+# ---------- Efecto por vuelta (combustible + evolución de pista), con todo el pelotón ----------
 all_drivers = session.laps["Driver"].unique().tolist()
-field = clean_laps(session, all_drivers)
-field = add_traffic_gap(session.laps, field, threshold_s=TRAFFIC_S)
-field = field[~field["DirtyAir"]]
+field_all = add_traffic_gap(session.laps, clean_laps(session, all_drivers), threshold_s=TRAFFIC_S)
+field = field_all[~field_all["DirtyAir"]]
 
 est = estimate_fuel_effect(field)
 print(f"\nk estimado: {est['k']:.4f} s/vuelta, IC95 ({est['k_ci'][0]:.4f}, {est['k_ci'][1]:.4f})")
 print(f"  {est['n_drivers']} pilotos, {est['n_laps']} vueltas, {est['n_boot_ok']} remuestreos válidos")
 print("  degradación media del pelotón por compuesto:",
-      {c: round(v, 3) for c, v in est["deg_by_compound"].items()})
+      {c: round(float(v), 3) for c, v in est["deg_by_compound"].items()})
+
+if CHECK_K_ROBUSTNESS:
+    est_hard = estimate_fuel_effect(field, compounds=("HARD",))
+    print(f"  k solo con duro: {est_hard['k']:.4f}, IC95 ({est_hard['k_ci'][0]:.4f}, {est_hard['k_ci'][1]:.4f})")
+    est_all = estimate_fuel_effect(field_all)
+    print(f"  k con todas las vueltas: {est_all['k']:.4f}, IC95 ({est_all['k_ci'][0]:.4f}, {est_all['k_ci'][1]:.4f})")
 
 k_used = FUEL_K if FUEL_K is not None else est["k"]
 print(f"k usado en el análisis: {k_used:.4f}")
 
-# --- Análisis de los dos pilotos ---
+# ---------- Análisis de los dos pilotos ----------
 laps = clean_laps(session, DRIVERS)
 laps = add_traffic_gap(session.laps, laps, threshold_s=TRAFFIC_S)
 laps = add_fuel_correction(laps, k=k_used)
 used = laps[~laps["DirtyAir"]] if CLEAN_AIR else laps
+
+print("\nVueltas marcadas como aire sucio:")
+print(laps.groupby("Driver")["DirtyAir"].agg(con_trafico="sum", total="count"))
+
 # ---------- Degradación por stint ----------
 for clean in (False, True):
     print(f"\nDegradación por stint, solo aire limpio = {clean}:")
@@ -68,7 +89,6 @@ for clean in (False, True):
         print(f"  aire limpio = {clean}: no se puede comparar, falta el stint {e}")
 
 # ---------- Comparación en una ventana de vueltas ----------
-a, b = DRIVERS
 res = compare_window(used, WINDOW[0], WINDOW[1], compound=WINDOW_COMPOUND)
 if not set(DRIVERS) <= set(res.index):
     raise SystemExit(f"Algún piloto no tiene vueltas válidas en la ventana {WINDOW}:\n{res}")
@@ -76,7 +96,8 @@ if not set(DRIVERS) <= set(res.index):
 # la corrección lleva el neumático de b a la edad del de a, así que se usa la degradación de b
 row = slopes[(slopes["Driver"] == b) & (slopes["Stint"] == WINDOW_STINTS[b])]
 if row.empty:
-    raise SystemExit(f"Falta el stint {WINDOW_STINTS[b]} de {b} en la tabla de degradación.")
+    raise SystemExit(f"Falta el stint {WINDOW_STINTS[b]} de {b} en la tabla de degradación "
+                     f"(menos de 8 vueltas válidas). Baja min_laps o pon CLEAN_AIR = False.")
 row = row.iloc[0]
 DEG = float(row["Deg_s_per_lap"])
 DEG_CI = (float(row["CI95_low"]), float(row["CI95_high"]))
@@ -97,7 +118,7 @@ for name, k in (("k mínimo (IC95)", est["k_ci"][0]), ("k estimado", est["k"]),
     deg_k, rest_k = window_remaining(used, res, a, b, WINDOW_STINTS[b], k)
     print(f"  {name:<18} k={k:.3f} -> degradación de {b}: {deg_k:.3f} s/vuelta, resto: {rest_k:.3f} s")
 
-# ---------- Gráficos ----------
+# ---------- Gráficos de ritmo y degradación ----------
 fig1 = plot_pace(laps, f"{label}: ritmo de carrera")
 fig1.savefig(f"{OUT_DIR}/{slug}_pace.png", dpi=150, bbox_inches="tight")
 
@@ -113,6 +134,59 @@ fig4 = plot_window_gap(
     title=f"{label}, vueltas {WINDOW[0]}-{WINDOW[1]}: {b} - {a}",
 )
 fig4.savefig(f"{OUT_DIR}/{slug}_window_gap.png", dpi=150, bbox_inches="tight")
+
+# ---------- Delta de vuelta rápida por distancia ----------
+if RUN_DELTA:
+    try:
+        dsession = load_session(YEAR, GP, DELTA_SESSION)
+        delta, info = compare_fastest(dsession, a, b, phase=DELTA_PHASE)
+
+        print(f"\nFase comparada: {info['phase']}"
+              + (f"  [{info['phase_note']}]" if info["phase_note"] else ""))
+        for drv in (a, b):
+            lap = info["laps"][drv]
+            w = lap.get_weather_data()
+            print(f"{drv}: vuelta {int(lap['LapNumber'])}, {lap['LapTime'].total_seconds():.3f} s, "
+                  f"neumático {info['tyres'][drv]}, "
+                  f"inicio en el minuto {lap['LapStartTime'].total_seconds() / 60:.1f} de sesión")
+            print(f"   clima: viento {w['WindSpeed']} m/s ({w['WindDirection']}°), "
+                  f"aire {w['AirTemp']} °C, pista {w['TrackTemp']} °C")
+
+        print(f"Diferencia de tiempos de vuelta ({b} - {a}): {info['lap_time_b'] - info['lap_time_a']:.3f} s")
+        print(f"Delta final en la malla: {delta['Delta'].iloc[-1]:.3f} s")
+        print(driving_style(delta, [a, b]).round(1))
+
+        sectors = info["sector_dist"]
+        if sectors is not None:
+            print("Fin de S1 y S2 (m):", [round(x) for x in sectors],
+                  f"(discrepancia entre pilotos: {info['sector_gap_m']:.0f} m)")
+            print(sector_summary(delta, info, a, b).round(3))
+
+        corners = dsession.get_circuit_info().corners
+        if corners["Distance"].max() > 1.5 * info["length"]:
+            corners = corners.assign(Distance=corners["Distance"] / 10)
+
+        table = corner_analysis(delta, a, b, corners)
+        print(f"\nAnálisis por zonas de frenada (delta = {b} - {a}, positivo = {b} pierde tiempo):")
+        print(table.round(3).to_string(index=False))
+        print(f"Suma de los segmentos: {table['delta_s'].sum():.3f} s (delta final {delta['Delta'].iloc[-1]:.3f} s)")
+
+        fig6 = plot_corner_deltas(table, a, b, title=f"{label}: tiempo por zona de frenada ({info['phase']})")
+        fig6.savefig(f"{OUT_DIR}/{slug}_corners_{info['phase']}.png", dpi=150, bbox_inches="tight")    
+
+        title5 = (f"{label}: {a} {fmt_laptime(info['lap_time_a'])} vs {b} {fmt_laptime(info['lap_time_b'])} "
+                  f"({info['phase']}), delta {info['lap_time_b'] - info['lap_time_a']:+.3f} s")
+
+        fig5 = plot_telemetry(delta, a, b, corners, sectors=sectors, title=title5)
+        fig5.savefig(f"{OUT_DIR}/{slug}_telemetry_{info['phase']}.png", dpi=150, bbox_inches="tight")
+
+        fig5i = plot_telemetry_interactive(delta, a, b, info, corners, sectors, title=f"{label}: vuelta rápida")
+        fig5i.write_html(f"{OUT_DIR}/{slug}_telemetry_{info['phase']}.html", include_plotlyjs="cdn")
+        if SHOW_INTERACTIVE:
+            fig5i.show()
+    except Exception:
+        print("\nNo se pudo calcular el delta por distancia:")
+        traceback.print_exc()
 
 print(f"\nGráficos guardados en '{OUT_DIR}/'")
 plt.show()
