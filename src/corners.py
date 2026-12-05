@@ -50,7 +50,7 @@ def _metrics(df, drv, lo, hi):
         return empty
     j = seg[np.argmin(spd[seg])]
     after = np.arange(j, end)
-    gas = after[thr[after] >= 10]
+    gas = after[thr[after] >= 50]
     full = after[thr[after] >= 99]
     return dict(
         brake_on=d[i0], entry_speed=spd[i0], vmin=spd[j], dmin=d[j],

@@ -9,7 +9,7 @@ from src.pace import (add_fuel_correction, stint_slopes, compare_slopes, compare
                       estimate_fuel_effect, window_remaining)
 from src.traffic import add_traffic_gap
 from src.plots import plot_pace, plot_degradation, plot_window_gap, plot_delta
-from src.delta import compare_fastest, driving_style, sector_summary
+from src.delta import (compare_fastest, driving_style, sector_summary, calibrate_delta, corner_distances_xy)
 from src.telemetry_plots import plot_telemetry
 from src.corners import corner_analysis, plot_corner_deltas
 from src.interactive import plot_telemetry_interactive, fmt_laptime
@@ -38,6 +38,9 @@ OUT_DIR = "output"
 os.makedirs(OUT_DIR, exist_ok=True)
 
 a, b = DRIVERS
+
+ALIGN = "distance"            # "xy" (posición) o "distance" (velocidad integrada, el método anterior)
+COMPARE_ALIGN = False    # imprime el error por sector de los dos métodos, para validar
 
 # ---------- Carga ----------
 session = load_session(YEAR, GP, SESSION_TYPE)
@@ -139,8 +142,20 @@ fig4.savefig(f"{OUT_DIR}/{slug}_window_gap.png", dpi=150, bbox_inches="tight")
 if RUN_DELTA:
     try:
         dsession = load_session(YEAR, GP, DELTA_SESSION)
-        delta, info = compare_fastest(dsession, a, b, phase=DELTA_PHASE)
+        delta, info = compare_fastest(dsession, a, b, phase=DELTA_PHASE, align=ALIGN)
+        if info["align"] == "xy":
+            print(f"Trazado de referencia: {info['length']:.0f} m, separación mediana a la referencia: "
+                  + ", ".join(f"{d} {v:.1f} m" for d, v in info["offset_median_m"].items()))
 
+        if COMPARE_ALIGN:
+            print("\nValidación de la alineación (telemetría - oficial, por sector, sin calibrar):")
+            for method in ("distance", "xy"):
+                d_m, i_m = compare_fastest(dsession, a, b, phase=DELTA_PHASE, align=method)
+                s = sector_summary(d_m, i_m, a, b)
+                err = (s["delta_telemetria_s"] - s["delta_oficial_s"]).round(3).tolist()
+                print(f"  {method:<9} error S1/S2/S3: {err}, delta final {d_m['Delta'].iloc[-1]:.3f} s "
+                      f"(oficial {i_m['lap_time_b'] - i_m['lap_time_a']:.3f})")
+        
         print(f"\nFase comparada: {info['phase']}"
               + (f"  [{info['phase_note']}]" if info["phase_note"] else ""))
         for drv in (a, b):
@@ -160,10 +175,17 @@ if RUN_DELTA:
         if sectors is not None:
             print("Fin de S1 y S2 (m):", [round(x) for x in sectors],
                   f"(discrepancia entre pilotos: {info['sector_gap_m']:.0f} m)")
-            print(sector_summary(delta, info, a, b).round(3))
+            print(sector_summary(delta, info, a, b).round(3))     # validación, con el delta SIN calibrar
+
+        delta_raw_final = delta["Delta"].iloc[-1]
+        delta = calibrate_delta(delta, info)
+        print(f"Delta final: sin calibrar {delta_raw_final:.3f} s, calibrado {delta['Delta'].iloc[-1]:.3f} s, "
+              f"tiempos de vuelta {info['lap_time_b'] - info['lap_time_a']:.3f} s")
 
         corners = dsession.get_circuit_info().corners
-        if corners["Distance"].max() > 1.5 * info["length"]:
+        if info["align"] == "xy":
+            corners = corners.assign(Distance=corner_distances_xy(corners, info["ref"]))
+        elif corners["Distance"].max() > 1.5 * info["length"]:
             corners = corners.assign(Distance=corners["Distance"] / 10)
 
         table = corner_analysis(delta, a, b, corners)

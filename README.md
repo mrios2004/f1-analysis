@@ -2,7 +2,7 @@
 
 A Python toolkit to compare two drivers of the same team using public F1 timing and telemetry data ([FastF1](https://docs.fastf1.dev/)). Same car, same weekend, so most of the difference comes from the driver, the tyres, the fuel load and the traffic. The hard part is separating those causes, and that is what this project tries to do, with honest uncertainty on every number.
 
-> **Status: work in progress.** Race pace and degradation, qualifying lap comparison and braking-zone analysis are done. Position-based alignment and lateral acceleration are next (see [Roadmap](#roadmap)).
+> **Status: work in progress.** Race pace and degradation, qualifying lap comparison, delta calibration and braking-zone analysis are done. A strategy simulator is next (see [Roadmap](#roadmap)).
 
 ## What it does
 
@@ -15,7 +15,7 @@ A Python toolkit to compare two drivers of the same team using public F1 timing 
 **Qualifying (fastest-lap comparison)**
 - Picks each driver's fastest lap **within the same qualifying phase** (Q1/Q2/Q3) and reports tyre, tyre age and weather for each lap.
 - Aligns both laps on a common distance grid: speed, throttle, brake, gear, RPM and cumulative time delta.
-- Marks sector boundaries and checks the telemetry delta against the **official sector times**.
+- Marks sector boundaries and **calibrates the telemetry delta to the official sector times**, so the delta at the end of every sector matches the timing exactly.
 - Splits the lap into **braking zones** and, for each one, separates time lost on entry and on exit, braking point, minimum speed and throttle application.
 - Exports a static figure for the README and an **interactive Plotly figure** (hover shows every channel at the same distance).
 
@@ -55,16 +55,16 @@ Gap: **+0.399 s** for Stroll. Official sector times (Stroll minus Alonso):
 | S2 | +0.338 |
 | S3 | +0.320 |
 
-Stroll gains time in sector 1 and loses it in sectors 2 and 3. Braking zones, from telemetry (zone times are approximate, see limitations):
+Stroll gains time in sector 1 and loses it in sectors 2 and 3. Braking zones, from the telemetry delta calibrated to the official sector times (sector totals are exact; the split between zones inside a sector is still approximate, see limitations):
 
-| Zone | Corners | Delta (s, approx.) | Min speed ALO / STR (km/h) | STR braking point vs ALO |
+| Zone | Corners | Delta (s, calibrated) | Min speed ALO / STR (km/h) | STR braking point vs ALO |
 |---|---|---|---|---|
-| 1 | 1-3 | -0.11 | 63 / 69 | same point |
-| 4 | 8 | +0.26 | 77 / 71 | 21 m earlier |
-| 6 | 11-12 | +0.19 | 160 / 150 | 14 m earlier |
-| 8 | 14-15 | +0.18 | 132 / 124 | 7 m earlier |
+| 1 | 1-3 | -0.15 | 63 / 69 | same point |
+| 4 | 8 | +0.25 | 77 / 71 | 21 m earlier |
+| 6 | 11-12 | +0.17 | 160 / 150 | 14 m earlier |
+| 8 | 14-15 | +0.19 | 132 / 124 | 7 m earlier |
 
-Stroll carries more speed through turns 1-3 and less through 8, 11-12 and 14-15, which is where most of his deficit is. He also brakes 7-25 m earlier than Alonso in six of the eight zones (turn 13 is excluded: the brake signal flickers there and the detection is unreliable). I do not claim whether this is driving style, set-up or fuel load; the data cannot separate them.
+Stroll carries more speed through turns 1-3 and less through 8, 11-12 and 14-15, which is where most of his deficit is. He also brakes 7-25 m earlier than Alonso in six of the eight zones (turn 13 is excluded: the brake signal flickers there and the detection is unreliable). Throttle application (distance from the minimum-speed point to 50% throttle) is similar for both drivers, so the deficit comes from corner entry and minimum speed rather than from getting back on the power. I do not claim whether this is driving style, set-up or fuel load; the data cannot separate them.
 
 ### Figures
 
@@ -89,7 +89,12 @@ The interactive version is saved as `output/bahrain_grand_prix_2024_telemetry_Q2
 6. **Qualifying lap selection.** `split_qualifying_sessions()` separates Q1/Q2/Q3; the last phase in which both drivers set a valid time is used. Deleted laps are excluded by FastF1's fastest-lap selection.
 7. **Distance alignment.** Distance is integrated from speed, the second lap is rescaled to the first one's length, and all channels are interpolated on a 1,500-point grid (about 3.6 m per point). Brake and gear are held as steps, not interpolated.
 8. **Sector boundaries.** The distance at which each official sector time is reached, averaged over both drivers.
-9. **Braking zones.** A zone starts when the reference driver starts braking (brake events shorter than 20 m are ignored and starts closer than 120 m are merged) and ends where the next one starts, so zones cover the whole lap without overlapping. Entry/exit is split at the reference driver's minimum speed.
+9. **Delta calibration.** Within each sector, the telemetry delta is corrected with a linear term so that its value at the sector boundary equals the official sector delta. After calibration the lap total matches the official 0.399 s exactly.
+10. **Braking zones.** A zone starts when the reference driver starts braking (brake events shorter than 20 m are ignored and starts closer than 120 m are merged) and ends where the next one starts, so zones cover the whole lap without overlapping. Entry/exit is split at the reference driver's minimum speed.
+
+### Tested and rejected: alignment by track position (X/Y)
+
+I also tried aligning the laps by track position instead of integrated distance: building a reference line from X/Y coordinates and projecting both laps onto it. It was worse: the sector errors against the official times were larger and the delta was noisier, because the position data is sparse and itself interpolated. The code is kept in `src/delta.py` (`align="xy"`) for reference, but the default is `align="distance"` plus calibration.
 
 ## Limitations
 
@@ -97,7 +102,7 @@ The interactive version is saved as `output/bahrain_grand_prix_2024_telemetry_Q2
 - **`k` mixes fuel burn and track evolution.** The model cannot separate them.
 - **Linear degradation.** A straight line hides any tyre cliff.
 - **Telemetry resolution.** Car data arrives at only a few samples per second, brake is on/off without pressure, and **there is no steering angle in the public feed**.
-- **Delta accuracy.** Distance comes from integrating speed, which drifts. In this comparison the telemetry delta summed to 0.52 s against the official 0.40 s, with sector errors of 0.02-0.09 s. Differences smaller than about 0.05 s per sector or zone are not meaningful, and distances are quantised at about 3.6 m.
+- **Delta accuracy.** Distance comes from integrating speed, which drifts. Before calibration the telemetry delta summed to 0.52 s against the official 0.40 s, with sector errors of 0.02-0.09 s. Calibration makes the sector totals exact, but the linear correction only redistributes the error inside each sector, so zone values are still approximate: differences smaller than about 0.05 s per zone are not meaningful, and distances are quantised at about 3.6 m.
 - **Uncontrolled factors in qualifying.** Fuel load, engine mode, tow and the exact track state are not in the data. One pair of laps does not describe the drivers in general.
 - **Confounders in the race.** Set-up, tyre set condition and strategy are not modelled.
 - **One weekend.** Nothing generalises to other races without repeating the analysis.
@@ -115,7 +120,7 @@ The interactive version is saved as `output/bahrain_grand_prix_2024_telemetry_Q2
     ├── traffic.py          # dirty-air flag
     ├── pace.py             # per-lap effect, degradation, stint and window comparisons
     ├── plots.py            # race figures
-    ├── delta.py            # lap selection by phase, distance alignment, sectors, driving style
+    ├── delta.py            # lap selection by phase, distance alignment, sectors, calibration, driving style
     ├── corners.py          # braking-zone analysis
     ├── telemetry_plots.py  # static telemetry figure
     └── interactive.py      # interactive Plotly figure
@@ -143,10 +148,10 @@ FastF1 caches downloads in `cache/` (not tracked by git). Recent FastF1 versions
 - [x] Fastest-lap comparison by distance, within the same qualifying phase
 - [x] Sector check against official times
 - [x] Braking-zone analysis and interactive figure
-- [ ] Calibrate the telemetry delta to the official sector times
-- [ ] Align laps by track position (X/Y) instead of integrated distance
-- [ ] Lateral acceleration and friction circle estimated from position data
+- [x] Calibrate the telemetry delta to the official sector times
+- [x] Align laps by track position (X/Y): tested, less accurate than integrated distance (kept as an option)
 - [ ] Strategy simulation using the fitted degradation model
+- [ ] Lateral acceleration and friction circle estimated from position data
 - [ ] One-command report for any pair of drivers
 
 ## Data and disclaimer

@@ -72,24 +72,104 @@ def _tyre_label(lap):
 
 # ---------- Telemetría ----------
 
-def _profile(lap):
-    """Distancia (integrada desde la velocidad), canales de telemetría y desfase del inicio de vuelta."""
-    tel = lap.get_car_data().add_distance()
-    t = (tel["Time"] - tel["Time"].iloc[0]).dt.total_seconds().to_numpy()
-    d = tel["Distance"].to_numpy(float)
-    d = np.maximum.accumulate(d - d[0])          # distancia monótona desde el inicio de la telemetría
-    data = {"t": t}
-    for ch in LINEAR_CHANNELS + STEP_CHANNELS:
-        data[ch] = tel[ch].to_numpy(float)       # Brake es booleano -> 0.0 / 1.0
-
-    # segundos entre el inicio oficial de la vuelta y la primera muestra de telemetría
+def _session_offset(tel, lap):
+    """Segundos entre el inicio oficial de la vuelta y la primera muestra de telemetría."""
     try:
         t0 = float((tel["SessionTime"].iloc[0] - lap["LapStartTime"]).total_seconds())
     except Exception:
         t0 = float("nan")
-    if not np.isfinite(t0):
-        t0 = 0.0
-    return d, data, t0
+    return t0 if np.isfinite(t0) else 0.0
+
+
+def _channels(tel):
+    t = (tel["Time"] - tel["Time"].iloc[0]).dt.total_seconds().to_numpy()
+    data = {"t": t}
+    for ch in LINEAR_CHANNELS + STEP_CHANNELS:
+        data[ch] = tel[ch].astype(float).to_numpy()   # Brake es booleano -> 0.0 / 1.0
+    return data
+
+
+def _profile(lap):
+    """Método 'distance': distancia integrada desde la velocidad."""
+    tel = lap.get_car_data().add_distance()
+    d = tel["Distance"].to_numpy(float)
+    d = np.maximum.accumulate(d - d[0])
+    return d, _channels(tel), _session_offset(tel, lap)
+
+
+# ---------- Alineación por posición X/Y ----------
+
+XY_SCALE = 0.1   # X/Y de FastF1 vienen en décimas de metro
+
+
+def build_reference(lap):
+    """Trazado de referencia (polilínea) a partir de las posiciones de una vuelta.
+
+    Devuelve dict con x, y (m) y s, la distancia acumulada a lo largo de la polilínea.
+    """
+    pos = lap.get_pos_data()
+    x = pos["X"].to_numpy(float) * XY_SCALE
+    y = pos["Y"].to_numpy(float) * XY_SCALE
+    step = np.hypot(np.diff(x), np.diff(y))
+    keep = np.concatenate([[True], step > 0.1])        # fuera puntos repetidos
+    x, y = x[keep], y[keep]
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
+    return {"x": x, "y": y, "s": s}
+
+
+def project_onto_reference(px, py, ref, back=5, ahead=60):
+    """Proyecta puntos (en orden de paso) sobre la polilínea de referencia.
+
+    La búsqueda avanza con la vuelta (ventana alrededor del último segmento encontrado),
+    así un punto no puede saltar a otra parte del circuito que pase cerca.
+    Devuelve (distancia a lo largo de la referencia, separación perpendicular en m).
+    """
+    rx, ry, rs = ref["x"], ref["y"], ref["s"]
+    dx, dy = np.diff(rx), np.diff(ry)
+    len2 = dx ** 2 + dy ** 2
+    len2_safe = np.where(len2 > 0, len2, 1.0)
+    nseg = len(dx)
+    dist = np.empty(len(px))
+    off = np.empty(len(px))
+    last = 0
+    for k in range(len(px)):
+        lo, hi = max(0, last - back), min(nseg, last + ahead)
+        idx = np.arange(lo, hi)
+        t = ((px[k] - rx[idx]) * dx[idx] + (py[k] - ry[idx]) * dy[idx]) / len2_safe[idx]
+        t = np.clip(t, 0.0, 1.0)
+        qx, qy = rx[idx] + t * dx[idx], ry[idx] + t * dy[idx]
+        d2 = (px[k] - qx) ** 2 + (py[k] - qy) ** 2
+        j = int(np.argmin(d2))
+        seg = idx[j]
+        dist[k] = rs[seg] + t[j] * np.sqrt(len2[seg])
+        off[k] = np.sqrt(d2[j])
+        last = seg
+    return dist, off
+
+
+def _profile_xy(lap, ref):
+    """Método 'xy': distancia a lo largo del trazado de referencia, a partir de la posición."""
+    tel = lap.get_telemetry()                           # canales del coche + X/Y interpolados
+    px = tel["X"].to_numpy(float) * XY_SCALE
+    py = tel["Y"].to_numpy(float) * XY_SCALE
+    ok = np.isfinite(px) & np.isfinite(py)
+    tel, px, py = tel[ok], px[ok], py[ok]
+    d, off = project_onto_reference(px, py, ref)
+    d = np.maximum.accumulate(d)                        # sin retrocesos por ruido
+    return d, _channels(tel), _session_offset(tel, lap), off
+
+
+def corner_distances_xy(corners, ref):
+    """Distancia de cada curva a lo largo del trazado de referencia (a partir de su X/Y)."""
+    px = corners["X"].to_numpy(float) * XY_SCALE
+    py = corners["Y"].to_numpy(float) * XY_SCALE
+    order = np.argsort(corners["Number"].to_numpy())
+    d = np.empty(len(px))
+    # cada curva se proyecta por separado sobre todo el trazado (no hay orden de paso)
+    for i in order:
+        di, _ = project_onto_reference(px[i:i + 1], py[i:i + 1], ref, back=0, ahead=len(ref["x"]))
+        d[i] = di[0]
+    return d
 
 
 def _step_interp(grid, x, y):
@@ -117,21 +197,30 @@ def _sector_info(lap_a, lap_b, da, db, data_a, data_b, t0_a, t0_b):
     return list(np.mean([sa, sb], axis=0)), times_a, times_b, float(np.max(np.abs(sa - sb)))
 
 
-def compare_fastest(session, a, b, n=1500, phase="auto"):
+def compare_fastest(session, a, b, n=1500, phase="auto", align="xy"):
     """Compara la vuelta más rápida de dos pilotos en una malla común de distancia.
 
-    phase: ver select_laps. Devuelve (DataFrame, info).
-    Columnas: Distance, T_<piloto>, Speed_<piloto>, Throttle_<piloto>, Brake_<piloto>,
-    nGear_<piloto>, RPM_<piloto> y Delta. Delta = T_b - T_a: positivo significa que b va por detrás.
+    phase: ver select_laps.
+    align: "xy" (proyecta la posición de ambas vueltas sobre el trazado de la vuelta de `a`)
+           o "distance" (integra la velocidad, el método anterior).
+    Devuelve (DataFrame, info). Delta = T_b - T_a: positivo significa que b va por detrás.
     """
     lap_a, lap_b, phase_used, phase_note = select_laps(session, a, b, phase)
-    da, data_a, t0_a = _profile(lap_a)
-    db, data_b, t0_b = _profile(lap_b)
 
-    length = da[-1]
-    db = db * (length / db[-1])                  # corrige la deriva de integrar la velocidad
+    ref = None
+    off_a = off_b = None
+    if align == "xy":
+        ref = build_reference(lap_a)
+        da, data_a, t0_a, off_a = _profile_xy(lap_a, ref)
+        db, data_b, t0_b, off_b = _profile_xy(lap_b, ref)
+        length = min(da[-1], db[-1])
+    else:
+        da, data_a, t0_a = _profile(lap_a)
+        db, data_b, t0_b = _profile(lap_b)
+        length = da[-1]
+        db = db * (length / db[-1])                  # corrige la deriva de integrar la velocidad
+
     grid = np.linspace(0, length, n)
-
     out = pd.DataFrame({"Distance": grid})
     for name, d, data in ((a, da, data_a), (b, db, data_b)):
         out[f"T_{name}"] = np.interp(grid, d, data["t"])
@@ -145,17 +234,20 @@ def compare_fastest(session, a, b, n=1500, phase="auto"):
         lap_a, lap_b, da, db, data_a, data_b, t0_a, t0_b)
 
     info = {
-        "phase": phase_used,                     # "Q1", "Q2", "Q3" u "overall"
+        "align": align,
+        "ref": ref,                                  # trazado de referencia (solo con align="xy")
+        "offset_median_m": {a: float(np.median(off_a)), b: float(np.median(off_b))} if ref else None,
+        "phase": phase_used,
         "phase_note": phase_note,
-        "laps": {a: lap_a, b: lap_b},            # las vueltas elegidas (objetos Lap de FastF1)
+        "laps": {a: lap_a, b: lap_b},
         "tyres": {a: _tyre_label(lap_a), b: _tyre_label(lap_b)},
         "lap_time_a": lap_a["LapTime"].total_seconds(),
         "lap_time_b": lap_b["LapTime"].total_seconds(),
         "lap_a": int(lap_a["LapNumber"]),
         "lap_b": int(lap_b["LapNumber"]),
         "length": length,
-        "sector_dist": sector_dist,              # [fin de S1, fin de S2] en metros, o None
-        "sector_gap_m": sector_gap,              # discrepancia entre los dos pilotos al estimarlo
+        "sector_dist": sector_dist,
+        "sector_gap_m": sector_gap,
         "sector_times_a": times_a,
         "sector_times_b": times_b,
     }
@@ -195,3 +287,21 @@ def driving_style(df, names):
             "min_speed_kmh": df[f"Speed_{n}"].min(),
         })
     return pd.DataFrame(rows).set_index("Driver")
+
+
+def calibrate_delta(df, info):
+    """Ajusta Delta para que en los fines de sector coincida con los tiempos oficiales de sector.
+
+    Entre dos puntos de anclaje (inicio, fin de S1, fin de S2, final) la corrección es lineal.
+    Guarda el delta original en Delta_raw.
+    """
+    if info["sector_dist"] is None:
+        return df
+    df = df.copy()
+    df["Delta_raw"] = df["Delta"]
+    official = np.cumsum(np.array(info["sector_times_b"]) - np.array(info["sector_times_a"]))
+    anchors = [0.0] + list(info["sector_dist"]) + [info["length"]]
+    tel = np.interp(anchors, df["Distance"], df["Delta"])
+    err = np.concatenate([[0.0], official - tel[1:]])
+    df["Delta"] = df["Delta"] + np.interp(df["Distance"], anchors, err)
+    return df
