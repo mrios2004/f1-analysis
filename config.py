@@ -1,7 +1,7 @@
 """Parámetros compartidos por todos los análisis."""
 
 YEAR = 2024
-GP = "bahrein"
+GP = "Bahrain Grand Prix"
 DRIVERS = ["ALO", "STR"]
 
 OUT_DIR = "output"
