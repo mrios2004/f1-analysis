@@ -111,19 +111,15 @@ I also tried aligning the laps by track position instead of integrated distance:
 
 ```
 .
-├── run.py                  # entry point: parameters at the top, prints tables, saves figures
+├── config.py               # shared parameters: year, GP, drivers, output folder
+├── run_race.py             # race pace, degradation, window comparison
+├── run_qualy.py            # fastest-lap delta, calibration, braking zones
 ├── requirements.txt
-├── output/                 # generated figures
+├── output/
 └── src/
-    ├── load.py             # load a session through FastF1 (cache configured once)
-    ├── clean.py            # lap filtering
-    ├── traffic.py          # dirty-air flag
-    ├── pace.py             # per-lap effect, degradation, stint and window comparisons
-    ├── plots.py            # race figures
-    ├── delta.py            # lap selection by phase, distance alignment, sectors, calibration, driving style
-    ├── corners.py          # braking-zone analysis
-    ├── telemetry_plots.py  # static telemetry figure
-    └── interactive.py      # interactive Plotly figure
+    ├── common/             # session loading, lap cleaning
+    ├── race/               # dirty air, pace/degradation model, race figures
+    └── qualy/              # lap alignment, calibration, braking zones, telemetry figures
 ```
 
 ## Getting started
